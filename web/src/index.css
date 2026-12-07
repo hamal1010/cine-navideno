@@ -1,0 +1,42 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource/playfair-display/600.css';
+@import '@fontsource/playfair-display/700.css';
+
+@theme {
+  --font-display: 'Playfair Display', Georgia, serif;
+  --font-sans: 'Inter Variable', system-ui, sans-serif;
+  --color-pine: #07140e;
+  --color-forest: #0d2418;
+  --color-holly: #153a28;
+  --color-gold: #f5c55c;
+  --color-cream: #fff4d6;
+  --color-berry: #c1121f;
+}
+
+html { background: var(--color-pine); color-scheme: dark; }
+body {
+  margin: 0; min-height: 100dvh; font-family: var(--font-sans); color: #f3ead4;
+  background:
+    radial-gradient(900px 500px at 50% -10%, rgba(245,197,92,.14), transparent 60%),
+    radial-gradient(700px 500px at 100% 30%, rgba(193,18,31,.16), transparent 60%),
+    radial-gradient(700px 500px at 0% 60%, rgba(31,138,76,.18), transparent 60%),
+    var(--color-pine);
+  background-attachment: fixed;
+  -webkit-tap-highlight-color: transparent;
+}
+.bulb {
+  width: 9px; height: 12px; border-radius: 50% 50% 55% 55%; background: var(--c);
+  box-shadow: 0 0 10px 2px var(--c); animation: twinkle 2.4s ease-in-out infinite;
+}
+@keyframes twinkle { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+.card-select { transition: transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .25s, border-color .25s; }
+.card-select:active { transform: scale(.98); }
+.card-selected { animation: pop .45s cubic-bezier(.2,1.4,.4,1); }
+@keyframes pop { 0% { transform: scale(.96); } 60% { transform: scale(1.03); } 100% { transform: scale(1); } }
+.bar { transition: width .9s cubic-bezier(.2,.8,.2,1); }
+.shimmer { background: linear-gradient(90deg, rgba(255,255,255,.04), rgba(255,255,255,.12), rgba(255,255,255,.04)); background-size: 200% 100%; animation: sh 1.4s infinite; }
+@keyframes sh { to { background-position: -200% 0; } }
+.crown { animation: floaty 3s ease-in-out infinite; }
+@keyframes floaty { 50% { transform: translateY(-5px) rotate(-3deg); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
