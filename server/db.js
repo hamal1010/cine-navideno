@@ -27,17 +27,26 @@ export async function migrate() {
       created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS participants_norm_idx ON participants(name_norm);
+    ALTER TABLE participants ADD COLUMN IF NOT EXISTS voted_updated_at timestamptz;
     CREATE TABLE IF NOT EXISTS votes (
-      participant_id uuid PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE,
+      participant_id uuid NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
       movie_id text NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (participant_id, movie_id)
     );
+    DO $$ BEGIN
+      IF (SELECT count(*) FROM information_schema.key_column_usage WHERE table_name='votes' AND constraint_name='votes_pkey') = 1 THEN
+        ALTER TABLE votes DROP CONSTRAINT votes_pkey;
+        ALTER TABLE votes ADD PRIMARY KEY (participant_id, movie_id);
+      END IF;
+    END $$;
     CREATE TABLE IF NOT EXISTS conflicts (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       name text NOT NULL,
       name_norm text NOT NULL,
-      movie_id text NOT NULL,
+      movie_id text,
+      movie_ids text[],
       secret_hash text NOT NULL,
       device_hash text,
       status text NOT NULL DEFAULT 'pending',
@@ -45,6 +54,8 @@ export async function migrate() {
       participant_id uuid,
       created_at timestamptz NOT NULL DEFAULT now()
     );
+    ALTER TABLE conflicts ADD COLUMN IF NOT EXISTS movie_ids text[];
+    ALTER TABLE conflicts ALTER COLUMN movie_id DROP NOT NULL;
   `);
 }
 

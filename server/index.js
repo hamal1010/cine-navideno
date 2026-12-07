@@ -69,6 +69,7 @@ const deviceHash = (req) => sha(`${req.ip}|${req.get('user-agent') || ''}`).slic
 const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}\s.'’-]{1,39}$/u;
 const nameSchema = z.string().transform(cleanName).refine((v) => NAME_RE.test(v), 'Nombre inválido');
 const movieSchema = z.enum(MOVIE_IDS);
+const picksSchema = z.array(movieSchema).min(1).max(MOVIE_IDS.length).transform((a) => [...new Set(a)]);
 
 const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
@@ -94,13 +95,15 @@ async function loadConfig() {
   return { status, deadline, winner, closed: status === 'closed' || deadlinePassed, deadlinePassed };
 }
 
+// rows: una fila por (participante, película elegida). El % es la parte de participantes que eligió cada película.
 function computeResults(rows, cfg) {
   const byMovie = Object.fromEntries(MOVIE_IDS.map((id) => [id, []]));
   for (const r of rows) byMovie[r.movie_id]?.push(r.name);
   const total = rows.length;
+  const people = new Set(rows.map((r) => r.pid)).size;
   const movies = MOVIE_IDS.map((id, i) => {
     const voters = byMovie[id].sort((a, b) => a.localeCompare(b, 'es'));
-    return { id, order: i, votes: voters.length, percent: total ? Math.round((voters.length / total) * 1000) / 10 : 0, voters };
+    return { id, order: i, votes: voters.length, percent: people ? Math.round((voters.length / people) * 1000) / 10 : 0, voters };
   });
   const ranking = [...movies].sort((a, b) => b.votes - a.votes || a.order - b.order);
   const max = ranking[0]?.votes || 0;
@@ -116,13 +119,14 @@ function computeResults(rows, cfg) {
     winner: cfg.closed ? winner : null,
     pendingTie: cfg.closed && !winner && leaders.length > 1,
     totalVotes: total,
+    voters: people,
   };
 }
 
 async function publicState(req) {
   const cfg = await loadConfig();
   const [{ rows }, parts] = await Promise.all([
-    pool.query('SELECT p.name, v.movie_id FROM votes v JOIN participants p ON p.id=v.participant_id'),
+    pool.query('SELECT p.id AS pid, p.name, v.movie_id FROM votes v JOIN participants p ON p.id=v.participant_id'),
     pool.query('SELECT count(*)::int AS n FROM participants'),
   ]);
   const res = computeResults(rows, cfg);
@@ -130,11 +134,12 @@ async function publicState(req) {
   const parsed = parseVoter(req.get('x-voter'));
   if (parsed) {
     const r = await pool.query(
-      `SELECT p.id, p.name, p.token_hash, v.movie_id FROM participants p LEFT JOIN votes v ON v.participant_id=p.id WHERE p.id=$1`,
+      `SELECT p.id, p.name, p.token_hash, COALESCE(array_agg(v.movie_id) FILTER (WHERE v.movie_id IS NOT NULL), '{}') AS movie_ids
+       FROM participants p LEFT JOIN votes v ON v.participant_id=p.id WHERE p.id=$1 GROUP BY p.id`,
       [parsed.id]
     );
     if (r.rows[0] && tse(r.rows[0].token_hash, sha(parsed.token))) {
-      me = { name: r.rows[0].name, movieId: r.rows[0].movie_id || null };
+      me = { name: r.rows[0].name, movieIds: r.rows[0].movie_ids };
     }
   }
   return {
@@ -166,6 +171,15 @@ async function authedParticipant(req) {
   return row;
 }
 
+async function savePicks(client, pid, movieIds) {
+  await client.query('DELETE FROM votes WHERE participant_id=$1 AND NOT (movie_id = ANY($2::text[]))', [pid, movieIds]);
+  await client.query(
+    `INSERT INTO votes(participant_id, movie_id) SELECT $1, unnest($2::text[]) ON CONFLICT (participant_id, movie_id) DO NOTHING`,
+    [pid, movieIds]
+  );
+  await client.query('UPDATE participants SET voted_updated_at=now() WHERE id=$1', [pid]);
+}
+
 // ---------- API pública ----------
 app.get('/api/health', wrap(async (_req, res) => {
   await pool.query('SELECT 1');
@@ -190,12 +204,12 @@ app.get('/api/stream', (req, res) => {
   });
 });
 
-const voteSchema = z.object({ name: nameSchema, movieId: movieSchema, consent: z.literal(true) });
+const voteSchema = z.object({ name: nameSchema, movieIds: picksSchema, consent: z.literal(true) });
 
 app.post('/api/vote', voteLimiter, wrap(async (req, res) => {
   const parsed = voteSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'invalid', message: 'Revisa tu nombre, la película y la casilla de aceptación.' });
-  const { name, movieId } = parsed.data;
+  const { name, movieIds } = parsed.data;
   const cfg = await loadConfig();
   if (cfg.closed) return res.status(403).json({ error: 'closed', message: 'La votación ya está cerrada.' });
   const norm = normName(name);
@@ -211,11 +225,7 @@ app.post('/api/vote', voteLimiter, wrap(async (req, res) => {
     try {
       await client.query('BEGIN');
       await client.query('UPDATE participants SET name=$1, name_norm=$2 WHERE id=$3', [name, norm, me.id]);
-      await client.query(
-        `INSERT INTO votes(participant_id, movie_id) VALUES($1,$2)
-         ON CONFLICT (participant_id) DO UPDATE SET movie_id=EXCLUDED.movie_id, updated_at=now()`,
-        [me.id, movieId]
-      );
+      await savePicks(client, me.id, movieIds);
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');
@@ -245,7 +255,7 @@ app.post('/api/vote', voteLimiter, wrap(async (req, res) => {
       [name, norm, sha(token), deviceHash(req)]
     );
     id = ins.rows[0].id;
-    await client.query('INSERT INTO votes(participant_id, movie_id) VALUES($1,$2)', [id, movieId]);
+    await savePicks(client, id, movieIds);
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK');
@@ -258,7 +268,7 @@ app.post('/api/vote', voteLimiter, wrap(async (req, res) => {
 }));
 
 // Solicitud de revisión cuando el nombre ya existe (la resuelve el administrador)
-const conflictSchema = z.object({ name: nameSchema, movieId: movieSchema });
+const conflictSchema = z.object({ name: nameSchema, movieIds: picksSchema });
 app.post('/api/conflict', voteLimiter, wrap(async (req, res) => {
   const p = conflictSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'invalid', message: 'Datos inválidos.' });
@@ -268,8 +278,8 @@ app.post('/api/conflict', voteLimiter, wrap(async (req, res) => {
   if (pending.rows[0].n >= 50) return res.status(429).json({ error: 'rate_limited', message: 'Hay demasiadas solicitudes pendientes.' });
   const secret = rand(18);
   const r = await pool.query(
-    'INSERT INTO conflicts(name,name_norm,movie_id,secret_hash,device_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',
-    [p.data.name, normName(p.data.name), p.data.movieId, sha(secret), deviceHash(req)]
+    'INSERT INTO conflicts(name,name_norm,movie_ids,secret_hash,device_hash) VALUES($1,$2,$3,$4,$5) RETURNING id',
+    [p.data.name, normName(p.data.name), p.data.movieIds, sha(secret), deviceHash(req)]
   );
   notify();
   res.json({ ok: true, claim: `${r.rows[0].id}.${secret}` });
@@ -317,12 +327,14 @@ app.get('/api/admin/data', requireAdmin, wrap(async (_req, res) => {
   const cfg = await loadConfig();
   const [parts, conf] = await Promise.all([
     pool.query(
-      `SELECT p.id, p.name, p.created_at AS registered_at, v.movie_id, v.created_at AS voted_at, v.updated_at
-       FROM participants p LEFT JOIN votes v ON v.participant_id=p.id ORDER BY p.created_at`
+      `SELECT p.id, p.name, p.created_at AS registered_at, p.voted_updated_at AS updated_at,
+              COALESCE(array_agg(v.movie_id ORDER BY v.created_at) FILTER (WHERE v.movie_id IS NOT NULL), '{}') AS movie_ids,
+              min(v.created_at) AS voted_at
+       FROM participants p LEFT JOIN votes v ON v.participant_id=p.id GROUP BY p.id ORDER BY p.created_at`
     ),
-    pool.query(`SELECT id, name, movie_id, created_at FROM conflicts WHERE status='pending' ORDER BY created_at`),
+    pool.query(`SELECT id, name, COALESCE(movie_ids, ARRAY[movie_id]) AS movie_ids, created_at FROM conflicts WHERE status='pending' ORDER BY created_at`),
   ]);
-  const rows = parts.rows.filter((r) => r.movie_id).map((r) => ({ name: r.name, movie_id: r.movie_id }));
+  const rows = parts.rows.flatMap((r) => r.movie_ids.map((m) => ({ pid: r.id, name: r.name, movie_id: m })));
   res.json({ cfg, results: computeResults(rows, cfg), participants: parts.rows, conflicts: conf.rows });
 }));
 
@@ -334,15 +346,14 @@ app.delete('/api/admin/participants/:id', requireAdmin, wrap(async (req, res) =>
 }));
 
 app.patch('/api/admin/participants/:id', requireAdmin, wrap(async (req, res) => {
-  const p = z.object({ name: nameSchema.optional(), movieId: movieSchema.optional() }).safeParse(req.body);
+  const p = z.object({ name: nameSchema.optional(), movieIds: picksSchema.optional() }).safeParse(req.body);
   if (!p.success || !/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'invalid', message: 'Datos inválidos.' });
   if (p.data.name) await pool.query('UPDATE participants SET name=$1, name_norm=$2 WHERE id=$3', [p.data.name, normName(p.data.name), req.params.id]);
-  if (p.data.movieId)
-    await pool.query(
-      `INSERT INTO votes(participant_id, movie_id) VALUES($1,$2)
-       ON CONFLICT (participant_id) DO UPDATE SET movie_id=EXCLUDED.movie_id, updated_at=now()`,
-      [req.params.id, p.data.movieId]
-    );
+  if (p.data.movieIds) {
+    const client = await pool.connect();
+    try { await client.query('BEGIN'); await savePicks(client, req.params.id, p.data.movieIds); await client.query('COMMIT'); }
+    catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  }
   notify();
   res.json({ ok: true });
 }));
@@ -402,7 +413,7 @@ app.post('/api/admin/conflicts/:id', requireAdmin, wrap(async (req, res) => {
         'INSERT INTO participants(name,name_norm,token_hash,device_hash) VALUES($1,$2,$3,$4) RETURNING id',
         [c.name, c.name_norm, sha(token), c.device_hash]
       );
-      await client.query('INSERT INTO votes(participant_id, movie_id) VALUES($1,$2)', [ins.rows[0].id, c.movie_id]);
+      await savePicks(client, ins.rows[0].id, c.movie_ids?.length ? c.movie_ids : [c.movie_id]);
       await client.query(`UPDATE conflicts SET status='approved', participant_token=$2, participant_id=$3 WHERE id=$1`, [c.id, token, ins.rows[0].id]);
       await client.query('COMMIT');
     } catch (e) {
@@ -424,16 +435,18 @@ const csvCell = (v) => {
 app.get('/api/admin/export.csv', requireAdmin, wrap(async (_req, res) => {
   const fmt = new Intl.DateTimeFormat('es-DO', { timeZone: 'America/Santo_Domingo', dateStyle: 'short', timeStyle: 'medium' });
   const r = await pool.query(
-    `SELECT p.name, v.movie_id, v.created_at, v.updated_at FROM participants p LEFT JOIN votes v ON v.participant_id=p.id ORDER BY p.created_at`
+    `SELECT p.name, COALESCE(array_agg(v.movie_id ORDER BY v.created_at) FILTER (WHERE v.movie_id IS NOT NULL), '{}') AS movie_ids,
+            min(v.created_at) AS created_at, p.voted_updated_at AS updated_at
+     FROM participants p LEFT JOIN votes v ON v.participant_id=p.id GROUP BY p.id ORDER BY p.created_at`
   );
   const title = Object.fromEntries(MOVIES.map((m) => [m.id, m.title]));
-  const lines = [['Nombre', 'Pelicula', 'Fecha del voto', 'Ultima modificacion'].map(csvCell).join(',')];
+  const lines = [['Nombre', 'Peliculas elegidas', 'Fecha del voto', 'Ultima modificacion'].map(csvCell).join(',')];
   for (const x of r.rows)
-    lines.push([x.name, title[x.movie_id] || '', x.created_at ? fmt.format(x.created_at) : '', x.updated_at ? fmt.format(x.updated_at) : ''].map(csvCell).join(','));
+    lines.push([x.name, x.movie_ids.map((m) => title[m]).join(' | '), x.created_at ? fmt.format(x.created_at) : '', x.updated_at ? fmt.format(x.updated_at) : ''].map(csvCell).join(','));
   lines.push('');
   lines.push(['Pelicula', 'Votos'].map(csvCell).join(','));
   const counts = {};
-  r.rows.forEach((x) => x.movie_id && (counts[x.movie_id] = (counts[x.movie_id] || 0) + 1));
+  r.rows.forEach((x) => x.movie_ids.forEach((m) => (counts[m] = (counts[m] || 0) + 1)));
   MOVIES.forEach((m) => lines.push([m.title, counts[m.id] || 0].map(csvCell).join(',')));
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="votos-cine-navideno.csv"' });
   res.send('﻿' + lines.join('\r\n'));

@@ -138,7 +138,7 @@ export default function Admin() {
           <ul className="mt-2 space-y-2">
             {conflicts.map((c) => (
               <li key={c.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-black/30 p-2 text-sm">
-                <span className="flex-1"><b>{c.name}</b> → {BY_ID[c.movie_id].original} <span className="text-cream/50">({fmt(c.created_at)})</span></span>
+                <span className="flex-1"><b>{c.name}</b> → {c.movie_ids.map((m) => BY_ID[m]?.original).join(', ')} <span className="text-cream/50">({fmt(c.created_at)})</span></span>
                 <button className={`${btn} bg-emerald-600 text-white`} onClick={() => act(() => call(`/api/admin/conflicts/${c.id}`, 'POST', { action: 'approve' }), 'Aprobado como persona distinta')}>Es otra persona</button>
                 <button className={`${btn} border border-white/20 text-cream`} onClick={() => act(() => call(`/api/admin/conflicts/${c.id}`, 'POST', { action: 'dismiss' }), 'Solicitud descartada')}>Descartar</button>
               </li>
@@ -152,18 +152,29 @@ export default function Admin() {
         {participants.length === 0 ? <p className="text-sm text-cream/60">Aún no hay votos.</p> : (
           <div className="space-y-2">
             {participants.map((p) => (
-              <div key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-black/25 p-2">
-                {p.movie_id && <img src={poster(p.movie_id)} alt="" className="h-12 w-8 rounded object-cover" />}
-                <div className="min-w-[8rem] flex-1">
-                  <div className="font-semibold text-cream">{p.name}</div>
-                  <div className="text-xs text-cream/60">Votó: {fmt(p.voted_at)}{p.updated_at && p.updated_at !== p.voted_at ? ` · editado ${fmt(p.updated_at)}` : ''}</div>
+              <div key={p.id} className="rounded-xl bg-black/25 p-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-[8rem] flex-1">
+                    <div className="font-semibold text-cream">{p.name}</div>
+                    <div className="text-xs text-cream/60">Votó: {fmt(p.voted_at)}{p.updated_at && p.updated_at !== p.voted_at ? ` · editado ${fmt(p.updated_at)}` : ''}</div>
+                  </div>
+                  <button className={`${btn} border border-white/20 text-cream`} onClick={() => { const n = window.prompt('Corregir nombre:', p.name); if (n && n.trim() !== p.name) act(() => call(`/api/admin/participants/${p.id}`, 'PATCH', { name: n }), 'Nombre corregido'); }}>✎ Nombre</button>
+                  <button className={`${btn} bg-berry/80 text-white`} onClick={() => window.confirm(`¿Eliminar el voto y a “${p.name}”?`) && act(() => call(`/api/admin/participants/${p.id}`, 'DELETE'), 'Eliminado')}>🗑</button>
                 </div>
-                <select value={p.movie_id || ''} onChange={(e) => act(() => call(`/api/admin/participants/${p.id}`, 'PATCH', { movieId: e.target.value }), 'Voto actualizado')} className={`${input} max-w-[11rem] text-sm`}>
-                  <option value="" disabled>Sin voto</option>
-                  {MOVIES.map((m) => <option key={m.id} value={m.id}>{m.original}</option>)}
-                </select>
-                <button className={`${btn} border border-white/20 text-cream`} onClick={() => { const n = window.prompt('Corregir nombre:', p.name); if (n && n.trim() !== p.name) act(() => call(`/api/admin/participants/${p.id}`, 'PATCH', { name: n }), 'Nombre corregido'); }}>✎ Nombre</button>
-                <button className={`${btn} bg-berry/80 text-white`} onClick={() => window.confirm(`¿Eliminar el voto y a “${p.name}”?`) && act(() => call(`/api/admin/participants/${p.id}`, 'DELETE'), 'Eliminado')}>🗑</button>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {MOVIES.map((m) => {
+                    const on = p.movie_ids.includes(m.id);
+                    return (
+                      <button key={m.id} title={on ? 'Quitar' : 'Agregar'} onClick={() => {
+                        const next = on ? p.movie_ids.filter((x) => x !== m.id) : [...p.movie_ids, m.id];
+                        if (!next.length) return setErr('Cada participante debe tener al menos una película. Para quitarlo, usa 🗑.');
+                        act(() => call(`/api/admin/participants/${p.id}`, 'PATCH', { movieIds: next }), 'Voto actualizado');
+                      }} className={`rounded-full border px-2 py-1 text-xs ${on ? 'border-gold bg-gold/20 text-gold' : 'border-white/15 text-cream/50'}`}>
+                        {on ? '✓ ' : ''}{m.original}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             ))}
           </div>

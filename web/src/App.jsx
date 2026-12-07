@@ -124,7 +124,7 @@ function MovieCard({ m, r, selected, onSelect, disabled, leader }) {
   const [open, setOpen] = useState(false);
   return (
     <article className={`card-select relative flex flex-col overflow-hidden rounded-2xl border-2 bg-forest/80 ${selected ? 'card-selected border-gold shadow-[0_0_0_3px_rgba(245,197,92,.25),0_12px_30px_rgba(0,0,0,.5)]' : 'border-white/10'}`}>
-      <button type="button" onClick={onSelect} disabled={disabled} aria-pressed={selected} aria-label={`Seleccionar ${m.es}`} className="block w-full text-left disabled:opacity-60">
+      <button type="button" onClick={onSelect} disabled={disabled} aria-pressed={selected} aria-label={`${selected ? 'Quitar' : 'Seleccionar'} ${m.es}`} className="block w-full text-left disabled:opacity-60">
         <div className="relative aspect-[2/3] w-full bg-black/40">
           <img src={poster(m.id)} alt={`Portada de ${m.original}`} decoding="async" className="h-full w-full object-cover" />
           {selected && (
@@ -148,7 +148,7 @@ function MovieCard({ m, r, selected, onSelect, disabled, leader }) {
           <a href={m.trailer} target="_blank" rel="noopener noreferrer" className="flex-1 rounded-lg border border-white/15 px-2 py-1.5 text-center text-xs font-medium text-cream active:scale-95">▶ Tráiler</a>
           <button type="button" onClick={onSelect} disabled={disabled}
             className={`flex-1 rounded-lg px-2 py-1.5 text-xs font-semibold active:scale-95 disabled:opacity-50 ${selected ? 'bg-emerald-600 text-white' : 'bg-white/10 text-cream'}`}>
-            {selected ? '✓ Seleccionada' : '○ Seleccionar'}
+            {selected ? '✓ Quitar' : '○ Seleccionar'}
           </button>
         </div>
         <button type="button" onClick={() => setOpen(!open)} className="mt-2 w-full text-left text-xs text-cream/60" aria-expanded={open}>
@@ -171,7 +171,7 @@ function Consent() {
 
 function VoteView({ state, reload, onVoted }) {
   const [name, setName] = useState(store.get('cn_name') || '');
-  const [sel, setSel] = useState(state.me?.movieId || null);
+  const [sel, setSel] = useState(state.me?.movieIds || []);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -185,7 +185,7 @@ function VoteView({ state, reload, onVoted }) {
     if (state.me && !synced.current) {
       synced.current = true;
       setName(state.me.name);
-      if (state.me.movieId) setSel(state.me.movieId);
+      setSel(state.me.movieIds || []);
     }
   }, [state.me]);
 
@@ -208,15 +208,16 @@ function VoteView({ state, reload, onVoted }) {
 
   const closed = state.closed;
   const isUpdate = !!state.me;
+  const toggle = (id) => !closed && setSel((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
 
   async function submit() {
     setErr(null);
     if (name.trim().length < 2) return setErr('Escribe tu nombre (mínimo 2 letras).');
-    if (!sel) return setErr('Elige tu película favorita tocando una tarjeta.');
+    if (!sel.length) return setErr('Elige al menos una película tocando su tarjeta.');
     if (!consent && !isUpdate) return setErr('Marca la casilla para confirmar que entiendes que tu voto será visible.');
     setBusy(true);
     try {
-      const r = await api('/api/vote', { method: 'POST', body: { name, movieId: sel, consent: true } });
+      const r = await api('/api/vote', { method: 'POST', body: { name, movieIds: sel, consent: true } });
       if (r.voter) store.set('cn_voter', r.voter);
       store.set('cn_name', r.name);
       burst();
@@ -231,7 +232,7 @@ function VoteView({ state, reload, onVoted }) {
   async function askAdmin() {
     setBusy(true);
     try {
-      const r = await api('/api/conflict', { method: 'POST', body: { name, movieId: sel } });
+      const r = await api('/api/conflict', { method: 'POST', body: { name, movieIds: sel } });
       store.set('cn_claim', r.claim); store.set('cn_name', name); setClaim(r.claim); setConflict(false); setErr(null);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
@@ -243,12 +244,14 @@ function VoteView({ state, reload, onVoted }) {
           <div className="text-5xl">🎉</div>
           <h2 className="mt-2 font-display text-2xl font-bold text-cream">¡Gracias, {done.name}!</h2>
           <p className="mt-1 text-cream/90">Tu voto ha sido registrado correctamente</p>
-          {sel && (
-            <div className="mx-auto mt-4 w-36 overflow-hidden rounded-xl border-2 border-gold">
-              <img src={poster(sel)} alt={BY_ID[sel].original} className="w-full" />
-            </div>
-          )}
-          <p className="mt-2 font-display text-gold">{BY_ID[sel]?.original}</p>
+          <div className="mx-auto mt-4 flex flex-wrap justify-center gap-2">
+            {sel.map((id) => (
+              <div key={id} className="w-20 overflow-hidden rounded-lg border-2 border-gold">
+                <img src={poster(id)} alt={BY_ID[id].original} className="w-full" />
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 font-display text-gold">{sel.map((id) => BY_ID[id].original).join(' · ')}</p>
           <div className="mt-5 flex gap-2">
             <button onClick={() => { setDone(null); onVoted?.('resultados'); }} className="flex-1 rounded-xl bg-gold px-4 py-3 font-semibold text-pine">Ver resultados</button>
             <button onClick={() => setDone(null)} className="flex-1 rounded-xl border border-white/20 px-4 py-3 text-cream">Cambiar voto</button>
@@ -276,12 +279,13 @@ function VoteView({ state, reload, onVoted }) {
         <label htmlFor="nombre" className="block text-sm text-cream/80">Nombre del participante</label>
         <input id="nombre" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="name" disabled={closed}
           placeholder="Escribe tu nombre..." className="mt-1 w-full rounded-xl border border-gold/40 bg-pine/70 px-3 py-3 text-lg text-cream outline-none placeholder:text-cream/40 focus:border-gold focus:ring-2 focus:ring-gold/30" />
+        <p className="mt-3 rounded-lg bg-gold/10 px-3 py-2 text-xs text-gold">👉 Puedes elegir varias películas. Toca otra vez una película seleccionada para quitarla. <b>({sel.length} {sel.length === 1 ? 'elegida' : 'elegidas'})</b></p>
         {isUpdate && <p className="mt-2 text-xs text-emerald-300">Ya votaste desde este dispositivo. Puedes cambiar tu voto abajo; no se duplicará.</p>}
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
         {MOVIES.map((m) => (
-          <MovieCard key={m.id} m={m} r={byId[m.id]} selected={sel === m.id} onSelect={() => !closed && setSel(m.id)} disabled={closed} leader={state.leaders.includes(m.id) && state.totalVotes > 0} />
+          <MovieCard key={m.id} m={m} r={byId[m.id]} selected={sel.includes(m.id)} onSelect={() => toggle(m.id)} disabled={closed} leader={state.leaders.includes(m.id) && state.totalVotes > 0} />
         ))}
       </div>
 
@@ -290,7 +294,7 @@ function VoteView({ state, reload, onVoted }) {
           {!isUpdate && !closed && (
             <label className="flex items-start gap-2 text-xs text-cream/80">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4 accent-emerald-500" />
-              <span>Entiendo que mi nombre y mi película seleccionada serán visibles para los demás participantes.</span>
+              <span>Entiendo que mi nombre y las películas que seleccione serán visibles para los demás participantes.</span>
             </label>
           )}
           {isUpdate && <Consent />}
@@ -305,7 +309,7 @@ function VoteView({ state, reload, onVoted }) {
           ) : (
             <button onClick={submit} disabled={busy}
               className="w-full rounded-xl bg-berry px-4 py-3.5 text-lg font-semibold text-white shadow-lg transition active:scale-[.98] disabled:opacity-60">
-              {busy ? 'Enviando…' : isUpdate ? 'Actualizar mi voto' : 'Confirmar mi voto'}
+              {busy ? 'Enviando…' : isUpdate ? 'Actualizar mi voto' : 'Confirmar mi voto'}{sel.length > 0 && !busy ? ` (${sel.length})` : ''}
             </button>
           )}
           {state.deadline && !closed && <p className="text-center text-xs text-cream/60">Cierra: {new Date(state.deadline).toLocaleString('es-DO', { timeZone: 'America/Santo_Domingo', dateStyle: 'long', timeStyle: 'short' })}</p>}
@@ -353,8 +357,9 @@ function Results({ state }) {
     <div className="space-y-8">
       <div className="mx-auto grid max-w-xl grid-cols-2 gap-3 px-4 text-center">
         <div className="rounded-2xl border border-white/10 bg-forest/80 p-3"><div className="font-display text-3xl font-bold text-gold">{state.participants}</div><div className="text-xs text-cream/70">participantes</div></div>
-        <div className="rounded-2xl border border-white/10 bg-forest/80 p-3"><div className="font-display text-3xl font-bold text-gold">{state.totalVotes}</div><div className="text-xs text-cream/70">votos registrados</div></div>
+        <div className="rounded-2xl border border-white/10 bg-forest/80 p-3"><div className="font-display text-3xl font-bold text-gold">{state.totalVotes}</div><div className="text-xs text-cream/70">votos registrados (selecciones)</div></div>
       </div>
+      <p className="mx-auto max-w-xl px-4 text-center text-xs text-cream/60">Cada persona puede elegir varias películas. El porcentaje es la parte de participantes que eligió cada una.</p>
       <Favorite state={state} />
       {state.totalVotes > 0 && (
         <section className="mx-auto max-w-xl px-4">
